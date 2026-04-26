@@ -15,7 +15,7 @@ const DEFAULT_MEMORY = `# User Memory
 ## Tag Habits
 
 - 常用 group：家人、朋友、工作、独处
-- 常用 mood：平静、开心、疲惫、期待
+- 常用 mood：激动、开心、放松、期待、成就感、释然、疲惫、难过、遗憾、平静
 `;
 
 export async function getOrCreateMemory(userId: string) {

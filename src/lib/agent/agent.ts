@@ -2,6 +2,14 @@ import "@tanstack/react-start/server-only";
 import { z } from "zod";
 
 import { env } from "@/env/server";
+import {
+  cancelPendingDelete,
+  executePendingDelete,
+  getLatestPendingDelete,
+  isCancelMessage,
+  isConfirmDeleteMessage,
+  requestDeleteConfirmation,
+} from "@/lib/agent/delete-confirmation";
 import { runOpenRouterAgent } from "@/lib/agent/openrouter";
 import {
   detectIntent,
@@ -19,6 +27,7 @@ import {
 } from "@/lib/chat/repository.server";
 import { callMcpTool } from "@/lib/mcp/client";
 import { getOrCreateMemory } from "@/lib/memory/repository.server";
+import { UNKNOWN_GROUP_DISPLAY, UNKNOWN_GROUP_LABEL } from "@/lib/tags/constants";
 
 const createdEventContentSchema = z.object({
   event: z.object({
@@ -55,6 +64,7 @@ const eventMutationContentSchema = z.object({
   event: z
     .object({
       id: z.string(),
+      content: z.string().optional(),
       localDate: z.string(),
       localTime: z.string().nullable(),
       groupLabel: z.string().nullable(),
@@ -77,9 +87,31 @@ export async function runAgent(input: {
     content: input.message,
   });
   const memory = await getOrCreateMemory(input.userId);
+  const pendingDelete = await getLatestPendingDelete(input.userId, thread.id);
+
+  if (pendingDelete && isCancelMessage(input.message)) {
+    return cancelPendingDelete({
+      userId: input.userId,
+      threadId: thread.id,
+      selectedMonth: input.selectedMonth,
+      timezone: input.timezone,
+      pendingDelete,
+    });
+  }
+
+  if (pendingDelete && isConfirmDeleteMessage(input.message)) {
+    return executePendingDelete({
+      userId: input.userId,
+      threadId: thread.id,
+      selectedMonth: input.selectedMonth,
+      timezone: input.timezone,
+      pendingDelete,
+    });
+  }
 
   if (env.OPENROUTER_API_KEY?.trim()) {
     return runOpenRouterAgent({
+      currentMessage: input.message,
       userId: input.userId,
       threadId: thread.id,
       selectedMonth: input.selectedMonth,
@@ -155,36 +187,13 @@ export async function runAgent(input: {
       };
     }
 
-    const result = await callMcpTool({
-      userId: input.userId,
-      name: "events.delete",
-      arguments: { eventId: matched.event.id },
-    });
-    const content = eventMutationContentSchema.parse(result.structuredContent);
-    const answer = content.event
-      ? `已删除 ${content.event.localDate} 的这条记录。`
-      : "没有找到这条记录。";
-
-    await addChatMessage({
+    return requestDeleteConfirmation({
       userId: input.userId,
       threadId: thread.id,
-      role: "assistant",
-      content: answer,
+      selectedMonth: input.selectedMonth,
+      timezone: input.timezone,
+      event: matched.event,
     });
-
-    return {
-      message: answer,
-      operations: content.event ? [{ type: "delete_event", eventId: content.event.id }] : [],
-      timelineInvalidation: {
-        months: content.event ? [getInvalidationMonth(content.event.localDate)] : [],
-      },
-      messages: await listMonthMessagesForAgent(
-        input.userId,
-        thread.id,
-        input.selectedMonth,
-        input.timezone,
-      ),
-    };
   }
 
   if (intent === "update") {
@@ -258,7 +267,7 @@ export async function runAgent(input: {
     arguments: eventInput,
   });
   const content = createdEventContentSchema.parse(result.structuredContent);
-  const answer = `已记录到 ${content.event.localDate} ${content.event.localTime ?? ""}。分组：${content.event.groupLabel ?? "生活"}，情绪：${content.event.moodLabel ?? "平静"}。`;
+  const answer = `已记录到 ${content.event.localDate} ${content.event.localTime ?? ""}。分组：${formatGroupLabel(content.event.groupLabel)}，情绪：${content.event.moodLabel ?? "平静"}。`;
 
   await addChatMessage({
     userId: input.userId,
@@ -293,6 +302,10 @@ function listMonthMessagesForAgent(
     threadId,
     timezone,
   });
+}
+
+function formatGroupLabel(groupLabel: string | null) {
+  return groupLabel === UNKNOWN_GROUP_LABEL || !groupLabel ? UNKNOWN_GROUP_DISPLAY : groupLabel;
 }
 
 async function findSingleEvent(

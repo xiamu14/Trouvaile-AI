@@ -6,9 +6,9 @@ import {
   pad2,
 } from "@/lib/events/date";
 import type { CreateEventInput, EventFilters } from "@/lib/events/validators";
+import { DEFAULT_MOOD_TAGS } from "@/lib/tags/constants";
 
 const GROUPS = ["家人", "朋友", "工作", "独处", "旅行", "阅读", "运动", "生活"];
-const MOODS = ["平静", "开心", "疲惫", "期待", "难过", "感动", "焦虑", "放松"];
 
 export function detectIntent(message: string) {
   if (/(删除|删掉|移除)/.test(message)) {
@@ -26,9 +26,13 @@ export function detectIntent(message: string) {
   return "create";
 }
 
-export function parseCreateEvent(message: string, timezone: string): CreateEventInput {
-  const localDate = parseLocalDate(message, timezone);
-  const localTime = parseLocalTime(message);
+export function parseCreateEvent(
+  message: string,
+  timezone: string,
+  now = new Date(),
+): CreateEventInput {
+  const localDate = parseLocalDate(message, timezone, now);
+  const localTime = parseLocalTime(message) ?? formatLocalTime(now, timezone);
   const occurredAt = localPartsToUtcIso(localDate, localTime, timezone);
   const content = cleanupContent(message);
 
@@ -56,7 +60,7 @@ export function parseFilters(
     from: bounds?.from,
     to: bounds?.to,
     groupLabels: GROUPS.filter((group) => message.includes(group)),
-    moodLabels: MOODS.filter((mood) => message.includes(mood)),
+    moodLabels: DEFAULT_MOOD_TAGS.filter((mood) => message.includes(mood)),
     query: parseQuery(message) ?? parseReferenceText(message),
   };
 }
@@ -84,8 +88,8 @@ export function getInvalidationMonth(localDate: string) {
   return localDate.slice(0, 7);
 }
 
-function parseLocalDate(message: string, timezone: string) {
-  const today = getTodayParts(timezone);
+function parseLocalDate(message: string, timezone: string, now = new Date()) {
+  const today = getLocalDateParts(now, timezone);
   const base = new Date(Date.UTC(today.year, today.month - 1, today.day));
 
   if (message.includes("前天")) {
@@ -141,16 +145,17 @@ function parseMonth(message: string, timezone: string, selectedMonth?: string) {
 }
 
 function parseLocalTime(message: string) {
-  const matched = /(凌晨|早上|上午|中午|下午|晚上)?\s*(\d{1,2})(?:[:：点](\d{1,2})?)?/.exec(
-    message,
-  );
+  const matched =
+    /(凌晨|早上|上午|中午|下午|晚上)\s*(\d{1,2})(?:[:：点](\d{1,2})?)?|(\d{1,2})\s*[:：点]\s*(\d{1,2})?/u.exec(
+      message,
+    );
   if (!matched) {
-    return "20:00";
+    return null;
   }
 
   const period = matched[1] ?? "";
-  let hour = Number(matched[2]);
-  const minute = Number(matched[3] ?? 0);
+  let hour = Number(matched[2] ?? matched[4]);
+  const minute = Number(matched[3] ?? matched[5] ?? 0);
 
   if ((period === "下午" || period === "晚上") && hour < 12) {
     hour += 12;
@@ -161,6 +166,32 @@ function parseLocalTime(message: string) {
   }
 
   return `${pad2(hour)}:${pad2(minute)}`;
+}
+
+function getLocalDateParts(date: Date, timezone: string) {
+  const [year, month, day] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .format(date)
+    .split("-");
+
+  return { year: Number(year), month: Number(month), day: Number(day) };
+}
+
+function formatLocalTime(date: Date, timezone: string) {
+  const [hour, minute] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .format(date)
+    .split(":");
+
+  return `${hour}:${minute}`;
 }
 
 function parseLabel(message: string, type: "group" | "mood") {
@@ -176,11 +207,43 @@ function inferGroup(message: string) {
 }
 
 function inferMood(message: string) {
-  if (message.includes("轻松")) {
+  if (/(激动|兴奋|太好了|冲)/u.test(message)) {
+    return "激动";
+  }
+
+  if (/(开心|高兴|快乐|好开心|笑)/u.test(message)) {
+    return "开心";
+  }
+
+  if (/(上线|发布|封版|完成|达成|通过|解决|搞定|成功|交付|里程碑)/u.test(message)) {
+    return "成就感";
+  }
+
+  if (/(期待|准备|计划|报名|预约|等着|盼)/u.test(message)) {
+    return "期待";
+  }
+
+  if (/(释然|放下|想开|松了一口气)/u.test(message)) {
+    return "释然";
+  }
+
+  if (/(轻松|放松|散步|休息|舒服|惬意)/u.test(message)) {
     return "放松";
   }
 
-  return MOODS.find((mood) => message.includes(mood)) ?? "平静";
+  if (/(累|疲惫|困|熬夜|耗尽)/u.test(message)) {
+    return "疲惫";
+  }
+
+  if (/(难过|伤心|低落|失落)/u.test(message)) {
+    return "难过";
+  }
+
+  if (/(遗憾|错过|可惜|后悔)/u.test(message)) {
+    return "遗憾";
+  }
+
+  return DEFAULT_MOOD_TAGS.find((mood) => message.includes(mood)) ?? "平静";
 }
 
 function parseQuery(message: string) {

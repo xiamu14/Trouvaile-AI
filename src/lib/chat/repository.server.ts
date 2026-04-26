@@ -1,6 +1,7 @@
 import "@tanstack/react-start/server-only";
 import { and, desc, eq, gte, lt } from "drizzle-orm";
 
+import type { JsonValue } from "@/lib/agent/types";
 import { db } from "@/lib/db";
 import { chatMessage, chatThread } from "@/lib/db/schema";
 import { addMonths, localPartsToUtcIso } from "@/lib/events/date";
@@ -80,6 +81,23 @@ export async function listRecentMessages(userId: string, threadId: string, limit
     }));
 }
 
+export async function listRecentMessagesWithMetadata(userId: string, threadId: string, limit = 12) {
+  const rows = await db
+    .select()
+    .from(chatMessage)
+    .where(and(eq(chatMessage.userId, userId), eq(chatMessage.threadId, threadId)))
+    .orderBy(desc(chatMessage.createdAt))
+    .limit(limit);
+
+  return rows.map((row) => ({
+    id: row.id,
+    role: row.role,
+    content: row.content,
+    metadata: row.metadata as JsonValue | undefined,
+    createdAt: row.createdAt.toISOString(),
+  }));
+}
+
 export async function listMonthMessages(input: {
   month: string;
   userId: string;
@@ -108,17 +126,7 @@ export async function listMonthMessages(input: {
     id: row.id,
     role: row.role,
     content: row.content,
+    metadata: row.metadata as JsonValue | undefined,
     createdAt: row.createdAt.toISOString(),
   }));
-}
-
-export async function listRecentUserMessages(userId: string, limit = 80) {
-  const rows = await db
-    .select({ content: chatMessage.content })
-    .from(chatMessage)
-    .where(and(eq(chatMessage.userId, userId), eq(chatMessage.role, "user")))
-    .orderBy(desc(chatMessage.createdAt))
-    .limit(limit);
-
-  return rows.map((row) => row.content);
 }

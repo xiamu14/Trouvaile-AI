@@ -30,6 +30,8 @@ export const createEventSchema = z.object({
   timezone: z.string().trim().min(1),
   groupLabel: z.string().trim().min(1).nullable().optional(),
   moodLabel: z.string().trim().min(1).nullable().optional(),
+  moodConfidence: z.number().min(0).max(1).optional(),
+  isNewMoodLabel: z.boolean().optional(),
 });
 
 export const updateEventSchema = z.object({

@@ -1,5 +1,13 @@
 import type { EventFilters } from "@/lib/events/validators";
 
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
 export interface AgentResponse {
   message: string;
   operations: Array<{
@@ -14,6 +22,7 @@ export interface AgentResponse {
     id: string;
     role: string;
     content: string;
+    metadata?: JsonValue;
     createdAt: string;
   }>;
 }

@@ -1,10 +1,15 @@
 import "@tanstack/react-start/server-only";
-import { and, desc, eq, gte, ilike, inArray, isNull, lte, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, or, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { lifeEvent } from "@/lib/db/schema";
 import { getMonthBounds } from "@/lib/events/date";
 import type { CreateEventInput, EventFilters, UpdateEventInput } from "@/lib/events/validators";
+import {
+  UNKNOWN_GROUP_LABEL,
+  resolveGroupLabelForContent,
+  resolveMoodLabelForStorage,
+} from "@/lib/tags/repository.server";
 
 export function normalizeEvent(row: typeof lifeEvent.$inferSelect) {
   return {
@@ -26,6 +31,8 @@ export type NormalizedEvent = ReturnType<typeof normalizeEvent>;
 
 export async function createEvent(userId: string, input: CreateEventInput) {
   const id = crypto.randomUUID();
+  const groupLabel = await resolveGroupLabelForContent(userId, input.content);
+  const moodLabel = await resolveMoodLabelForStorage(userId, input.moodLabel, input.moodConfidence);
   const [row] = await db
     .insert(lifeEvent)
     .values({
@@ -36,8 +43,8 @@ export async function createEvent(userId: string, input: CreateEventInput) {
       localDate: input.localDate,
       localTime: input.localTime ?? null,
       timezone: input.timezone,
-      groupLabel: input.groupLabel ?? null,
-      moodLabel: input.moodLabel ?? null,
+      groupLabel,
+      moodLabel,
     })
     .returning();
 
@@ -45,6 +52,14 @@ export async function createEvent(userId: string, input: CreateEventInput) {
 }
 
 export async function updateEvent(userId: string, input: UpdateEventInput) {
+  const groupLabel =
+    input.patch.content && input.patch.groupLabel === undefined
+      ? await resolveGroupLabelForContent(userId, input.patch.content)
+      : input.patch.groupLabel;
+  const moodLabel =
+    input.patch.moodLabel === undefined
+      ? undefined
+      : await resolveMoodLabelForStorage(userId, input.patch.moodLabel);
   const [row] = await db
     .update(lifeEvent)
     .set({
@@ -53,8 +68,8 @@ export async function updateEvent(userId: string, input: UpdateEventInput) {
       localDate: input.patch.localDate,
       localTime: input.patch.localTime,
       timezone: input.patch.timezone,
-      groupLabel: input.patch.groupLabel,
-      moodLabel: input.patch.moodLabel,
+      groupLabel,
+      moodLabel,
     })
     .where(
       and(
@@ -111,13 +126,18 @@ export async function listEventsByMonth(
   filters: EventFilters,
 ): Promise<NormalizedEvent[]> {
   const monthBounds = filters.month ? getMonthBounds(filters.month) : null;
-  const rows = await listEvents(userId, {
+  const where = buildWhere(userId, {
     ...filters,
     from: filters.from ?? monthBounds?.from,
     to: filters.to ?? monthBounds?.to,
   });
+  const rows = await db
+    .select()
+    .from(lifeEvent)
+    .where(and(...where))
+    .orderBy(asc(lifeEvent.localDate), asc(lifeEvent.localTime), asc(lifeEvent.createdAt));
 
-  return rows.slice().reverse();
+  return rows.map(normalizeEvent);
 }
 
 function buildWhere(userId: string, filters: EventFilters) {
@@ -132,7 +152,23 @@ function buildWhere(userId: string, filters: EventFilters) {
   }
 
   if (filters.groupLabels.length) {
-    conditions.push(inArray(lifeEvent.groupLabel, filters.groupLabels));
+    const labels = filters.groupLabels.filter((label) => label !== UNKNOWN_GROUP_LABEL);
+    const includesUnknown = filters.groupLabels.includes(UNKNOWN_GROUP_LABEL);
+    const groupConditions: SQL[] = [];
+
+    if (labels.length) {
+      groupConditions.push(inArray(lifeEvent.groupLabel, labels));
+    }
+
+    if (includesUnknown) {
+      groupConditions.push(
+        or(eq(lifeEvent.groupLabel, UNKNOWN_GROUP_LABEL), isNull(lifeEvent.groupLabel))!,
+      );
+    }
+
+    if (groupConditions.length) {
+      conditions.push(or(...groupConditions)!);
+    }
   }
 
   if (filters.moodLabels.length) {

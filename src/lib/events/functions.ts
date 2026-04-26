@@ -3,8 +3,9 @@ import { z } from "zod";
 
 import { runAgent } from "@/lib/agent/agent";
 import { authMiddleware, freshAuthMiddleware } from "@/lib/auth/middleware";
-import { listEventsByMonth } from "@/lib/events/repository.server";
-import { listTimelineEventsSchema } from "@/lib/events/validators";
+import { listEventsByMonth, softDeleteEvent } from "@/lib/events/repository.server";
+import { deleteEventSchema, listTimelineEventsSchema } from "@/lib/events/validators";
+import { logEventOperation } from "@/lib/operations/repository.server";
 
 const sendChatMessageSchema = z.object({
   message: z.string().trim().min(1).max(2000),
@@ -29,4 +30,34 @@ export const $sendChatMessage = createServerFn({ method: "POST" })
       selectedMonth: data.selectedMonth,
       timezone: data.timezone,
     });
+  });
+
+export const $deleteTimelineEvent = createServerFn({ method: "POST" })
+  .middleware([freshAuthMiddleware])
+  .inputValidator(deleteEventSchema)
+  .handler(async ({ context, data }) => {
+    const event = await softDeleteEvent(context.user.id, data.eventId);
+    console.info("[timeline-delete] soft delete by id", {
+      userId: context.user.id,
+      eventId: data.eventId,
+      deleted: Boolean(event),
+      content: event?.content,
+      localDate: event?.localDate,
+      localTime: event?.localTime,
+    });
+    await logEventOperation({
+      userId: context.user.id,
+      eventId: data.eventId,
+      operation: "delete.timeline",
+      request: data,
+      result: event,
+    });
+
+    return {
+      event,
+      deleted: Boolean(event),
+      timelineInvalidation: {
+        months: event ? [event.localDate.slice(0, 7)] : [],
+      },
+    };
   });
